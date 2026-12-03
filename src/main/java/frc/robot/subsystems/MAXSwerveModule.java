@@ -56,7 +56,7 @@ public class MAXSwerveModule {
         turningSpark.configure(Configs.MAXSwerveModule.turningConfig, ResetMode.kResetSafeParameters,
                 PersistMode.kPersistParameters);
 
-        chassisAngularOffset = chassisAngularOffset;
+        this.chassisAngularOffset = chassisAngularOffset;
         desiredState.angle = new Rotation2d(turningEncoder.getPosition());
         drivingEncoder.setPosition(0);
     }
@@ -105,7 +105,7 @@ public class MAXSwerveModule {
         turningClosedLoopController.setSetpoint(correctedDesiredState.angle.getRadians(),
                 ControlType.kPosition);
 
-        desiredState = desiredState;
+        this.desiredState = desiredState;
     }
 
     /** Zeroes all the SwerveModule encoders. */
