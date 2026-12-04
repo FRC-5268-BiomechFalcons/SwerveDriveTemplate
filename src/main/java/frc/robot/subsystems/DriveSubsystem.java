@@ -32,6 +32,8 @@ import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.Constants;
 import frc.robot.Constants.DriveConstants;
+import frc.robot.components.swerve.MAXSwerveModule;
+import frc.robot.components.swerve.SwerveModule;
 import gg.questnav.questnav.PoseFrame;
 import gg.questnav.questnav.QuestNav;
 
@@ -41,13 +43,13 @@ public class DriveSubsystem extends SubsystemBase {
     private static final DriveSubsystem instance = new DriveSubsystem();
 
     // Create MAXSwerveModules
-    private final MAXSwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
+    private final SwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
         DriveConstants.kFrontLeftTurningCanId, DriveConstants.kFrontLeftChassisAngularOffset);
-    private final MAXSwerveModule frontRight = new MAXSwerveModule(DriveConstants.kFrontRightDrivingCanId,
+    private final SwerveModule frontRight = new MAXSwerveModule(DriveConstants.kFrontRightDrivingCanId,
         DriveConstants.kFrontRightTurningCanId, DriveConstants.kFrontRightChassisAngularOffset);
-    private final MAXSwerveModule rearLeft = new MAXSwerveModule(DriveConstants.kRearLeftDrivingCanId,
+    private final SwerveModule rearLeft = new MAXSwerveModule(DriveConstants.kRearLeftDrivingCanId,
         DriveConstants.kRearLeftTurningCanId, DriveConstants.kBackLeftChassisAngularOffset);
-    private final MAXSwerveModule rearRight = new MAXSwerveModule(DriveConstants.kRearRightDrivingCanId,
+    private final SwerveModule rearRight = new MAXSwerveModule(DriveConstants.kRearRightDrivingCanId,
         DriveConstants.kRearRightTurningCanId, DriveConstants.kBackRightChassisAngularOffset);
 
     private static final Vector<N3> limelightStdDevs = VecBuilder.fill(0.50, // x meters

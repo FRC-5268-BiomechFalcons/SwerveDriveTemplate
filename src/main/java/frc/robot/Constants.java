@@ -77,6 +77,11 @@ public final class Constants {
         public static final double kDrivingMotorReduction = (45.0 * 22) / (kDrivingMotorPinionTeeth * 15);
         public static final double kDriveWheelFreeSpeedRps = (kDrivingMotorFreeSpeedRps *
             kWheelCircumferenceMeters) / kDrivingMotorReduction;
+
+        public static final double kTalonDriveGearRatio = 4.71;
+        public static final double kPTalonDrive = 0.3;
+        public static final double kITalonDrive = 0.0;
+        public static final double kDTalonDrive = 0.0;
     }
 
     public static final class OIConstants {
