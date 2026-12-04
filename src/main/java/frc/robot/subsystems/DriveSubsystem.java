@@ -5,6 +5,7 @@
 package frc.robot.subsystems;
 
 import static edu.wpi.first.units.Units.Degrees;
+import static edu.wpi.first.units.Units.DegreesPerSecond;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,13 +26,13 @@ import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.networktables.NetworkTable;
 import edu.wpi.first.networktables.NetworkTableInstance;
-import edu.wpi.first.wpilibj.ADIS16470_IMU;
-import edu.wpi.first.wpilibj.ADIS16470_IMU.IMUAxis;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.Constants;
 import frc.robot.Constants.DriveConstants;
+import frc.robot.components.gyro.ADIS16470Gyro;
+import frc.robot.components.gyro.Gyro;
 import frc.robot.components.swerve.MAXSwerveModule;
 import frc.robot.components.swerve.SwerveModule;
 import gg.questnav.questnav.PoseFrame;
@@ -59,7 +60,7 @@ public class DriveSubsystem extends SubsystemBase {
     private static final Vector<N3> questNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
 
     // The gyro sensor
-    private final ADIS16470_IMU gyro = new ADIS16470_IMU();
+    private final Gyro gyro = new ADIS16470Gyro();
     private Field2d field = new Field2d();
     private NetworkTable table = NetworkTableInstance.getDefault().getTable("DriveSubsystem");
     QuestNav questNav = new QuestNav();
@@ -71,8 +72,7 @@ public class DriveSubsystem extends SubsystemBase {
 
     // Odometry class for tracking robot pose
     SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(DriveConstants.kDriveKinematics,
-        Rotation2d.fromDegrees(gyro.getAngle(IMUAxis.kZ)),
-        new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
+        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
                 rearLeft.getPosition(), rearRight.getPosition() },
         new Pose2d());
 
@@ -95,9 +95,8 @@ public class DriveSubsystem extends SubsystemBase {
     @Override
     public void periodic() {
         // Update the odometry in the periodic block
-        poseEstimator.update(Rotation2d.fromDegrees(gyro.getAngle(IMUAxis.kZ)),
-                new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
-                        rearLeft.getPosition(), rearRight.getPosition() });
+        poseEstimator.update(gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
+                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() });
 
         limelights.forEach(this::limelightPoseTracking);
 
@@ -172,10 +171,11 @@ public class DriveSubsystem extends SubsystemBase {
      * @param pose The pose to which to set the odometry.
      */
     public void resetOdometry(Pose2d pose) {
-        poseEstimator.resetPosition(Rotation2d.fromDegrees(gyro.getAngle(IMUAxis.kZ)),
-                new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
-                        rearLeft.getPosition(), rearRight.getPosition() },
-                pose);
+        poseEstimator
+                .resetPosition(
+                        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
+                                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() },
+                        pose);
 
         Pose3d pose3d = new Pose3d(pose);
         questNav.setPose(pose3d.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST));
@@ -198,7 +198,7 @@ public class DriveSubsystem extends SubsystemBase {
 
         var swerveModuleStates = DriveConstants.kDriveKinematics.toSwerveModuleStates(fieldRelative
                 ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered,
-                        Rotation2d.fromDegrees(gyro.getAngle(IMUAxis.kZ)))
+                        gyro.getHeading())
                 : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
         SwerveDriveKinematics.desaturateWheelSpeeds(swerveModuleStates,
                 DriveConstants.kMaxSpeedMetersPerSecond);
@@ -245,7 +245,7 @@ public class DriveSubsystem extends SubsystemBase {
      * Zeroes the heading of the robot.
      */
     public void zeroHeading() {
-        gyro.reset();
+        gyro.zeroHeading();
     }
 
     /**
@@ -254,7 +254,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @return the robot's heading in degrees, from -180 to 180
      */
     public double getHeading() {
-        return Rotation2d.fromDegrees(gyro.getAngle(IMUAxis.kZ)).getDegrees();
+        return gyro.getHeading().getDegrees();
     }
 
     /**
@@ -263,7 +263,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @return The turn rate of the robot, in degrees per second
      */
     public double getTurnRate() {
-        return gyro.getRate(IMUAxis.kZ) * (DriveConstants.kGyroReversed ? -1.0 : 1.0);
+        return gyro.getTurnRate().in(DegreesPerSecond);
     }
 
     /**
