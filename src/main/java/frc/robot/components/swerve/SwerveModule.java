@@ -11,6 +11,13 @@ import edu.wpi.first.math.kinematics.SwerveModuleState;
  * <p>The drive subsystem depends only on the public facing functions from this
  * class, allowing different motor configurations to be substituted without changing
  * the drivetrain logic.</p>
+ *
+ * <p>The chassis frame is shared by the robot, with zero radians pointing forward.
+ * A module's encoder frame is local to its steering encoder, whose zero may point in
+ * a different direction because of the module's mounting and encoder alignment.
+ * {@code chassisAngularOffset} is the encoder-frame angle when the wheel points
+ * forward; subtracting it converts an encoder angle to the chassis frame, and adding
+ * it converts a chassis angle to the encoder frame.</p>
  */
 public abstract class SwerveModule {
     private final Rotation2d chassisAngularOffset;
@@ -54,28 +61,28 @@ public abstract class SwerveModule {
     }
 
     /**
-     * Resets the drive encoder distance to zero.
+     * Reset the drive encoder distance to zero.
      */
     public abstract void resetEncoders();
 
     /**
-     * Returns the module state using the hardware's raw coordinate frame.
+     * Returns the module state in module-relative coordinates.
      *
-     * @return raw module state with the angle in the encoder coordinate frame
+     * @return raw module state
      */
     protected abstract SwerveModuleState getRawState();
 
     /**
-     * Returns the module position using the hardware's raw coordinate frame.
+     * Returns the module position in module-relative coordinates.
      *
-     * @return raw module position with the angle in the encoder coordinate frame
+     * @return raw module position
      */
     protected abstract SwerveModulePosition getRawPosition();
 
     /**
-     * Applies a desired state after chassis offset correction and optimization.
+     * Applies a desired state in module-relative coordinates.
      *
-     * @param correctedDesiredState desired state in the hardware coordinate frame
+     * @param correctedDesiredState desired state in the module coordinate frame
      */
     protected abstract void applyDesiredState(SwerveModuleState correctedDesiredState);
 }

@@ -1,7 +1,3 @@
-// Copyright (c) FIRST and other WPILib contributors.
-// Open Source Software; you can modify and/or share it under the terms of
-// the WPILib BSD license file in the root directory of this project.
-
 package frc.robot.components.swerve;
 
 import com.revrobotics.AbsoluteEncoder;
@@ -40,6 +36,7 @@ public class MAXSwerveModule extends SwerveModule {
      */
     public MAXSwerveModule(int drivingCANId, int turningCANId, double chassisAngularOffset) {
         super(chassisAngularOffset);
+
         drivingSpark = new SparkMax(drivingCANId, MotorType.kBrushless);
         turningSpark = new SparkMax(turningCANId, MotorType.kBrushless);
 
@@ -60,31 +57,24 @@ public class MAXSwerveModule extends SwerveModule {
         drivingEncoder.setPosition(0);
     }
 
-    /**
-     * Returns the current state of the module.
-     *
-     * @return The current state of the module.
-     */
+    @Override
+    public void resetEncoders() {
+        drivingEncoder.setPosition(0);
+    }
+
+    @Override
     protected SwerveModuleState getRawState() {
         return new SwerveModuleState(drivingEncoder.getVelocity(),
             new Rotation2d(turningEncoder.getPosition()));
     }
 
-    /**
-     * Returns the current position of the module.
-     *
-     * @return The current position of the module.
-     */
+    @Override
     protected SwerveModulePosition getRawPosition() {
         return new SwerveModulePosition(drivingEncoder.getPosition(),
             new Rotation2d(turningEncoder.getPosition()));
     }
 
-    /**
-     * Sets the desired state for the module.
-     *
-     * @param correctedDesiredState Desired state with speed and angle.
-     */
+    @Override
     protected void applyDesiredState(SwerveModuleState correctedDesiredState) {
         // Command driving and turning SPARKS towards their respective setpoints.
         drivingClosedLoopController.setSetpoint(correctedDesiredState.speedMetersPerSecond,
@@ -93,8 +83,4 @@ public class MAXSwerveModule extends SwerveModule {
                 ControlType.kPosition);
     }
 
-    /** Zeroes all the SwerveModule encoders. */
-    public void resetEncoders() {
-        drivingEncoder.setPosition(0);
-    }
 }

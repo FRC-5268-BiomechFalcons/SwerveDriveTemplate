@@ -1,7 +1,3 @@
-// Copyright (c) FIRST and other WPILib contributors.
-// Open Source Software; you can modify and/or share it under the terms of
-// the WPILib BSD license file in the root directory of this project.
-
 package frc.robot.components.swerve;
 
 import com.ctre.phoenix6.configs.CurrentLimitsConfigs;
@@ -27,6 +23,12 @@ import frc.robot.Constants.ModuleConstants;
  * Swerve module using a TalonFX drive motor and a SPARK MAX turning motor.
  */
 public class TalonSwerveModule extends SwerveModule {
+    private static final double kTalonDriveGearRatio = 4.71;
+    private static final double kPTalonDrive = 0.3;
+    private static final double kITalonDrive = 0.0;
+    private static final double kDTalonDrive = 0.0;
+    private static final int kDrivingMotorCurrentLimit = 65;
+
     private final TalonFX drivingTalon;
     private final SparkMax turningSpark;
     private final AbsoluteEncoder turningEncoder;
@@ -48,13 +50,13 @@ public class TalonSwerveModule extends SwerveModule {
         turningClosedLoopController = turningSpark.getClosedLoopController();
 
         Slot0Configs driveConfigs = new Slot0Configs();
-        driveConfigs.kP = ModuleConstants.kPTalonDrive;
-        driveConfigs.kI = ModuleConstants.kITalonDrive;
-        driveConfigs.kD = ModuleConstants.kDTalonDrive;
+        driveConfigs.kP = kPTalonDrive;
+        driveConfigs.kI = kITalonDrive;
+        driveConfigs.kD = kDTalonDrive;
         drivingTalon.getConfigurator().apply(driveConfigs);
 
         CurrentLimitsConfigs currentLimits = new CurrentLimitsConfigs();
-        currentLimits.SupplyCurrentLimit = 65;
+        currentLimits.SupplyCurrentLimit = kDrivingMotorCurrentLimit;
         currentLimits.SupplyCurrentLimitEnable = true;
         drivingTalon.getConfigurator().apply(currentLimits);
 
@@ -64,9 +66,13 @@ public class TalonSwerveModule extends SwerveModule {
     }
 
     @Override
+    public void resetEncoders() {
+        drivingTalon.setPosition(0);
+    }
+
+    @Override
     protected SwerveModuleState getRawState() {
-        double wheelRps = drivingTalon.getVelocity().getValueAsDouble() /
-            ModuleConstants.kTalonDriveGearRatio;
+        double wheelRps = drivingTalon.getVelocity().getValueAsDouble() / kTalonDriveGearRatio;
         double speedMetersPerSecond = wheelRps * ModuleConstants.kWheelCircumferenceMeters;
         return new SwerveModuleState(speedMetersPerSecond, new Rotation2d(turningEncoder.getPosition()));
     }
@@ -86,11 +92,6 @@ public class TalonSwerveModule extends SwerveModule {
                 ControlType.kPosition);
     }
 
-    @Override
-    public void resetEncoders() {
-        drivingTalon.setPosition(0);
-    }
-
     /**
      * Converts wheel speed in meters per second to TalonFX motor rotations per
      * second, accounting for the drive gear ratio.
@@ -100,7 +101,7 @@ public class TalonSwerveModule extends SwerveModule {
      */
     private static double mpsToMotorRps(double wheelMps) {
         double wheelRps = wheelMps / ModuleConstants.kWheelCircumferenceMeters;
-        return wheelRps * ModuleConstants.kTalonDriveGearRatio;
+        return wheelRps * kTalonDriveGearRatio;
     }
 
     /**
@@ -111,7 +112,7 @@ public class TalonSwerveModule extends SwerveModule {
      * @return wheel distance in meters
      */
     private static double motorRotationsToMeters(double motorRotations) {
-        double wheelRotations = motorRotations / ModuleConstants.kTalonDriveGearRatio;
+        double wheelRotations = motorRotations / kTalonDriveGearRatio;
         return wheelRotations * ModuleConstants.kWheelCircumferenceMeters;
     }
 }
