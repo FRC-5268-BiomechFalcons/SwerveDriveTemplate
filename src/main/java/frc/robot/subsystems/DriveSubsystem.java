@@ -94,6 +94,8 @@ public class DriveSubsystem extends SubsystemBase {
 
     @Override
     public void periodic() {
+        gyro.update();
+
         // Update the odometry in the periodic block
         poseEstimator.update(gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
                 frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() });
