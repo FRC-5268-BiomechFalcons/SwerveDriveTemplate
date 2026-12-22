@@ -10,9 +10,15 @@ import static edu.wpi.first.units.Units.DegreesPerSecond;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pathplanner.lib.auto.AutoBuilder;
+import com.pathplanner.lib.config.PIDConstants;
+import com.pathplanner.lib.config.RobotConfig;
+import com.pathplanner.lib.controllers.PPHolonomicDriveController;
+
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.Vector;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
@@ -24,8 +30,7 @@ import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N3;
-import edu.wpi.first.networktables.NetworkTable;
-import edu.wpi.first.networktables.NetworkTableInstance;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -40,8 +45,15 @@ import gg.questnav.questnav.QuestNav;
 
 
 public class DriveSubsystem extends SubsystemBase {
-
     private static final DriveSubsystem instance = new DriveSubsystem();
+
+    // Standard deviations for vision measurements: x (meters), y (meters), theta (radians)
+    private static final Vector<N3> kLimelightStdDevs = VecBuilder.fill(0.50, 0.50, 9999);
+    private static final Vector<N3> kQuestNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
+
+    // Auto Builder configuration for PathPlanner
+    private static final PIDConstants kTranslationController = new PIDConstants(1.0);
+    private static final PIDConstants kThetaController = new PIDConstants(1.0);
 
     // Create MAXSwerveModules
     private final SwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
@@ -53,31 +65,26 @@ public class DriveSubsystem extends SubsystemBase {
     private final SwerveModule rearRight = new MAXSwerveModule(DriveConstants.kRearRightDrivingCanId,
         DriveConstants.kRearRightTurningCanId, DriveConstants.kBackRightChassisAngularOffset);
 
-    private static final Vector<N3> limelightStdDevs = VecBuilder.fill(0.50, // x meters
-            0.50, // y meters
-            9999 // theta (ignore)
-    );
-    private static final Vector<N3> questNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
-
-    // The gyro sensor
+    // The gyro for providing heading data
     private final Gyro gyro = new ADIS16470Gyro();
-    private Field2d field = new Field2d();
-    private NetworkTable table = NetworkTableInstance.getDefault().getTable("DriveSubsystem");
-    QuestNav questNav = new QuestNav();
 
+    // Vision systems for robot localization
+    private final QuestNav questNav = new QuestNav();
     private static final List<String> limelights = new ArrayList<>(/*
                                                                     * "limelight-shooter",
                                                                     * "limelight" - for example
                                                                     */);
 
-    // Odometry class for tracking robot pose
-    SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(DriveConstants.kDriveKinematics,
-        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
-                rearLeft.getPosition(), rearRight.getPosition() },
-        new Pose2d());
+    // Pose estimator to fuse sensor input and vision measurements for robot localization
+    private final SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(
+        DriveConstants.kDriveKinematics, gyro.getHeading(), getModulePositions(), new Pose2d());
+
+    // Visualization and logging
+    private final Field2d field = new Field2d();
 
     // Percent of max speed, used for fine control
     private double speedModifier = 1.0;
+    private boolean pathPlannerConfigured;
 
     /**
      * Creates a new DriveSubsystem.
@@ -85,9 +92,14 @@ public class DriveSubsystem extends SubsystemBase {
     private DriveSubsystem() {
         // Usage reporting for MAXSwerve template
         HAL.report(tResourceType.kResourceType_RobotDrive, tInstances.kRobotDriveSwerve_MaxSwerve);
+        configurePathPlanner();
     }
 
-    // Returns the singleton instance of the DriveSubsystem.
+    /**
+     * Returns the singleton instance of the DriveSubsystem.
+     *
+     * @return The DriveSubsystem instance.
+     */
     public static DriveSubsystem getInstance() {
         return instance;
     }
@@ -97,8 +109,7 @@ public class DriveSubsystem extends SubsystemBase {
         gyro.update();
 
         // Update the odometry in the periodic block
-        poseEstimator.update(gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
-                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() });
+        poseEstimator.update(gyro.getHeading(), getModulePositions());
 
         limelights.forEach(this::limelightPoseTracking);
 
@@ -119,7 +130,7 @@ public class DriveSubsystem extends SubsystemBase {
             SmartDashboard.putNumber("quest theta", robotPose.getRotation().getMeasureZ().in(Degrees));
 
             poseEstimator.addVisionMeasurement(robotPose.toPose2d(), poseFrame.dataTimestamp(),
-                    questNavStdDevs);
+                    kQuestNavStdDevs);
         } else {
             SmartDashboard.putString("quest state", "no quest");
         }
@@ -129,13 +140,53 @@ public class DriveSubsystem extends SubsystemBase {
     }
 
     /**
+     * Configures PathPlanner with this drivetrain's pose, speed, and output callbacks.
+     */
+    private void configurePathPlanner() {
+        try {
+            RobotConfig config = RobotConfig.fromGUISettings();
+            AutoBuilder.configure(this::getPose, this::resetOdometry, this::getRobotRelativeSpeeds,
+                    (speeds, feedforwards) -> driveRobotRelative(speeds),
+                    new PPHolonomicDriveController(kTranslationController, kThetaController), config,
+                    this::isRedAlliance, this);
+            pathPlannerConfigured = true;
+        } catch (Exception exception) {
+            DriverStation.reportError(
+                    "PathPlanner configuration failed. Configure the robot in PathPlanner and deploy " +
+                        "src/main/deploy/pathplanner/settings.json. " + exception.getMessage(),
+                    exception.getStackTrace());
+        }
+    }
+
+    /**
+     * Returns whether PathPlanner was successfully configured.
+     *
+     * @return true if PathPlanner is ready to load autonomous routines
+     */
+    public boolean isPathPlannerConfigured() {
+        return pathPlannerConfigured;
+    }
+
+    /**
+     * Returns whether the robot is on the red alliance. WPILib's field coordinates use the blue
+     * alliance side as the fixed origin, so red-alliance paths are flipped and field-relative
+     * driving uses a 180-degree heading offset. See the
+     * <a href="https://pathplanner.dev/pplib-getting-started.html">PathPlanner AutoBuilder docs</a>.
+     *
+     * @return true if the Driver Station reports the red alliance
+     */
+    private boolean isRedAlliance() {
+        return DriverStation.getAlliance().map(alliance -> alliance == DriverStation.Alliance.Red)
+                .orElse(false);
+    }
+
+    /**
      * Updates the odometry vision measurement using the Limelight's pose readings.
      * This should be called periodically.
      *
      * @param limelight The limelight string identifier
      */
     private void limelightPoseTracking(String limelight) {
-
         // Receiving robot pose depending on which alliance we are in
         LimelightHelpers.PoseEstimate estimatedPose = LimelightHelpers.getBotPoseEstimate_wpiBlue(limelight);
 
@@ -154,8 +205,17 @@ public class DriveSubsystem extends SubsystemBase {
 
         // Updating the vision measurement with the given pose from the limelight
         poseEstimator.addVisionMeasurement(estimatedPose.pose, estimatedPose.timestampSeconds,
-                limelightStdDevs);
+                kLimelightStdDevs);
+    }
 
+    /**
+     * Returns the current positions of all swerve modules.
+     *
+     * @return An array of SwerveModulePosition objects representing the positions of each module.
+     */
+    private SwerveModulePosition[] getModulePositions() {
+        return new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
+                rearLeft.getPosition(), rearRight.getPosition() };
     }
 
     /**
@@ -173,11 +233,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @param pose The pose to which to set the odometry.
      */
     public void resetOdometry(Pose2d pose) {
-        poseEstimator
-                .resetPosition(
-                        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
-                                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() },
-                        pose);
+        poseEstimator.resetPosition(gyro.getHeading(), getModulePositions(), pose);
 
         Pose3d pose3d = new Pose3d(pose);
         questNav.setPose(pose3d.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST));
@@ -198,16 +254,35 @@ public class DriveSubsystem extends SubsystemBase {
         double ySpeedDelivered = ySpeed * speedModifier * DriveConstants.kMaxSpeedMetersPerSecond;
         double rotDelivered = rot * DriveConstants.kMaxAngularSpeed;
 
-        var swerveModuleStates = DriveConstants.kDriveKinematics.toSwerveModuleStates(fieldRelative
-                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered,
-                        gyro.getHeading())
-                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
-        SwerveDriveKinematics.desaturateWheelSpeeds(swerveModuleStates,
-                DriveConstants.kMaxSpeedMetersPerSecond);
-        frontLeft.setDesiredState(swerveModuleStates[0]);
-        frontRight.setDesiredState(swerveModuleStates[1]);
-        rearLeft.setDesiredState(swerveModuleStates[2]);
-        rearRight.setDesiredState(swerveModuleStates[3]);
+        var swerveModuleStates = DriveConstants.kDriveKinematics
+                .toSwerveModuleStates(
+                        fieldRelative
+                                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered,
+                                        rotDelivered,
+                                        gyro.getHeading()
+                                                .plus(isRedAlliance() ? Rotation2d.fromDegrees(180)
+                                                        : new Rotation2d()))
+                                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
+        setModuleStates(swerveModuleStates);
+    }
+
+    /**
+     * Returns measured robot-relative chassis speeds in meters per second and radians per second.
+     * PathPlanner uses this to read the drivetrain's current speeds.
+     */
+    public ChassisSpeeds getRobotRelativeSpeeds() {
+        return DriveConstants.kDriveKinematics.toChassisSpeeds(frontLeft.getState(), frontRight.getState(),
+                rearLeft.getState(), rearRight.getState());
+    }
+
+    /**
+     * Drives with robot-relative chassis speeds in real-world units: meters per second and radians
+     * per second. PathPlanner uses this as its output callback; do not normalize these values like
+     * joystick inputs passed to {@link #drive(double, double, double, boolean)}.
+     */
+    public void driveRobotRelative(ChassisSpeeds speeds) {
+        SwerveModuleState[] states = DriveConstants.kDriveKinematics.toSwerveModuleStates(speeds);
+        setModuleStates(states);
     }
 
     /**
@@ -274,7 +349,6 @@ public class DriveSubsystem extends SubsystemBase {
      * @param modifier The speed modifier (0.0 to 1.0)
      */
     public void setSpeedModifier(double modifier) {
-        // Clamp between 0.0 and 1.0
-        speedModifier = Math.max(0.0, Math.min(1.0, modifier));
+        speedModifier = MathUtil.clamp(modifier, 0.0, 1.0);
     }
 }
