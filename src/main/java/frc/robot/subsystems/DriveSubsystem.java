@@ -10,6 +10,11 @@ import static edu.wpi.first.units.Units.DegreesPerSecond;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pathplanner.lib.auto.AutoBuilder;
+import com.pathplanner.lib.config.PIDConstants;
+import com.pathplanner.lib.config.RobotConfig;
+import com.pathplanner.lib.controllers.PPHolonomicDriveController;
+
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
@@ -25,6 +30,7 @@ import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -44,6 +50,10 @@ public class DriveSubsystem extends SubsystemBase {
     // Standard deviations for vision measurements: x (meters), y (meters), theta (radians)
     private static final Vector<N3> kLimelightStdDevs = VecBuilder.fill(0.50, 0.50, 9999);
     private static final Vector<N3> kQuestNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
+
+    // Auto Builder configuration for PathPlanner
+    private static final PIDConstants kTranslationController = new PIDConstants(1.0);
+    private static final PIDConstants kThetaController = new PIDConstants(1.0);
 
     // Create MAXSwerveModules
     private final SwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
@@ -74,6 +84,7 @@ public class DriveSubsystem extends SubsystemBase {
 
     // Percent of max speed, used for fine control
     private double speedModifier = 1.0;
+    private boolean pathPlannerConfigured;
 
     /**
      * Creates a new DriveSubsystem.
@@ -81,6 +92,7 @@ public class DriveSubsystem extends SubsystemBase {
     private DriveSubsystem() {
         // Usage reporting for MAXSwerve template
         HAL.report(tResourceType.kResourceType_RobotDrive, tInstances.kRobotDriveSwerve_MaxSwerve);
+        configurePathPlanner();
     }
 
     /**
@@ -125,6 +137,47 @@ public class DriveSubsystem extends SubsystemBase {
         field.setRobotPose(getPose());
         SmartDashboard.putNumber("heading", getHeading());
         SmartDashboard.putData("Field", field);
+    }
+
+    /**
+     * Configures PathPlanner with this drivetrain's pose, speed, and output callbacks.
+     */
+    private void configurePathPlanner() {
+        try {
+            RobotConfig config = RobotConfig.fromGUISettings();
+            AutoBuilder.configure(this::getPose, this::resetOdometry, this::getRobotRelativeSpeeds,
+                    (speeds, feedforwards) -> driveRobotRelative(speeds),
+                    new PPHolonomicDriveController(kTranslationController, kThetaController), config,
+                    this::isRedAlliance, this);
+            pathPlannerConfigured = true;
+        } catch (Exception exception) {
+            DriverStation.reportError(
+                    "PathPlanner configuration failed. Configure the robot in PathPlanner and deploy " +
+                        "src/main/deploy/pathplanner/settings.json. " + exception.getMessage(),
+                    exception.getStackTrace());
+        }
+    }
+
+    /**
+     * Returns whether PathPlanner was successfully configured.
+     *
+     * @return true if PathPlanner is ready to load autonomous routines
+     */
+    public boolean isPathPlannerConfigured() {
+        return pathPlannerConfigured;
+    }
+
+    /**
+     * Returns whether the robot is on the red alliance. WPILib's field coordinates use the blue
+     * alliance side as the fixed origin, so red-alliance paths are flipped and field-relative
+     * driving uses a 180-degree heading offset. See the
+     * <a href="https://pathplanner.dev/pplib-getting-started.html">PathPlanner AutoBuilder docs</a>.
+     *
+     * @return true if the Driver Station reports the red alliance
+     */
+    private boolean isRedAlliance() {
+        return DriverStation.getAlliance().map(alliance -> alliance == DriverStation.Alliance.Red)
+                .orElse(false);
     }
 
     /**
@@ -201,16 +254,35 @@ public class DriveSubsystem extends SubsystemBase {
         double ySpeedDelivered = ySpeed * speedModifier * DriveConstants.kMaxSpeedMetersPerSecond;
         double rotDelivered = rot * DriveConstants.kMaxAngularSpeed;
 
-        var swerveModuleStates = DriveConstants.kDriveKinematics.toSwerveModuleStates(fieldRelative
-                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered,
-                        gyro.getHeading())
-                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
-        SwerveDriveKinematics.desaturateWheelSpeeds(swerveModuleStates,
-                DriveConstants.kMaxSpeedMetersPerSecond);
-        frontLeft.setDesiredState(swerveModuleStates[0]);
-        frontRight.setDesiredState(swerveModuleStates[1]);
-        rearLeft.setDesiredState(swerveModuleStates[2]);
-        rearRight.setDesiredState(swerveModuleStates[3]);
+        var swerveModuleStates = DriveConstants.kDriveKinematics
+                .toSwerveModuleStates(
+                        fieldRelative
+                                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered,
+                                        rotDelivered,
+                                        gyro.getHeading()
+                                                .plus(isRedAlliance() ? Rotation2d.fromDegrees(180)
+                                                        : new Rotation2d()))
+                                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
+        setModuleStates(swerveModuleStates);
+    }
+
+    /**
+     * Returns measured robot-relative chassis speeds in meters per second and radians per second.
+     * PathPlanner uses this to read the drivetrain's current speeds.
+     */
+    public ChassisSpeeds getRobotRelativeSpeeds() {
+        return DriveConstants.kDriveKinematics.toChassisSpeeds(frontLeft.getState(), frontRight.getState(),
+                rearLeft.getState(), rearRight.getState());
+    }
+
+    /**
+     * Drives with robot-relative chassis speeds in real-world units: meters per second and radians
+     * per second. PathPlanner uses this as its output callback; do not normalize these values like
+     * joystick inputs passed to {@link #drive(double, double, double, boolean)}.
+     */
+    public void driveRobotRelative(ChassisSpeeds speeds) {
+        SwerveModuleState[] states = DriveConstants.kDriveKinematics.toSwerveModuleStates(speeds);
+        setModuleStates(states);
     }
 
     /**
