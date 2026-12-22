@@ -60,6 +60,7 @@ public final class Constants {
         public static final int kRearRightTurningCanId = 16;
 
         public static final boolean kGyroReversed = false;
+        public static final double kGyroDirection = kGyroReversed ? -1.0 : 1.0;
     }
 
     public static final class ModuleConstants {
