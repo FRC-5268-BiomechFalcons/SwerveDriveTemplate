@@ -13,6 +13,7 @@ import java.util.List;
 import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.Vector;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
@@ -24,8 +25,6 @@ import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N3;
-import edu.wpi.first.networktables.NetworkTable;
-import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -40,8 +39,11 @@ import gg.questnav.questnav.QuestNav;
 
 
 public class DriveSubsystem extends SubsystemBase {
-
     private static final DriveSubsystem instance = new DriveSubsystem();
+
+    // Standard deviations for vision measurements: x (meters), y (meters), theta (radians)
+    private static final Vector<N3> kLimelightStdDevs = VecBuilder.fill(0.50, 0.50, 9999);
+    private static final Vector<N3> kQuestNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
 
     // Create MAXSwerveModules
     private final SwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
@@ -53,28 +55,22 @@ public class DriveSubsystem extends SubsystemBase {
     private final SwerveModule rearRight = new MAXSwerveModule(DriveConstants.kRearRightDrivingCanId,
         DriveConstants.kRearRightTurningCanId, DriveConstants.kBackRightChassisAngularOffset);
 
-    private static final Vector<N3> limelightStdDevs = VecBuilder.fill(0.50, // x meters
-            0.50, // y meters
-            9999 // theta (ignore)
-    );
-    private static final Vector<N3> questNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
-
-    // The gyro sensor
+    // The gyro for providing heading data
     private final Gyro gyro = new ADIS16470Gyro();
-    private Field2d field = new Field2d();
-    private NetworkTable table = NetworkTableInstance.getDefault().getTable("DriveSubsystem");
-    QuestNav questNav = new QuestNav();
 
+    // Vision systems for robot localization
+    private final QuestNav questNav = new QuestNav();
     private static final List<String> limelights = new ArrayList<>(/*
                                                                     * "limelight-shooter",
                                                                     * "limelight" - for example
                                                                     */);
 
-    // Odometry class for tracking robot pose
-    SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(DriveConstants.kDriveKinematics,
-        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
-                rearLeft.getPosition(), rearRight.getPosition() },
-        new Pose2d());
+    // Pose estimator to fuse sensor input and vision measurements for robot localization
+    private final SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(
+        DriveConstants.kDriveKinematics, gyro.getHeading(), getModulePositions(), new Pose2d());
+
+    // Visualization and logging
+    private final Field2d field = new Field2d();
 
     // Percent of max speed, used for fine control
     private double speedModifier = 1.0;
@@ -87,7 +83,11 @@ public class DriveSubsystem extends SubsystemBase {
         HAL.report(tResourceType.kResourceType_RobotDrive, tInstances.kRobotDriveSwerve_MaxSwerve);
     }
 
-    // Returns the singleton instance of the DriveSubsystem.
+    /**
+     * Returns the singleton instance of the DriveSubsystem.
+     *
+     * @return The DriveSubsystem instance.
+     */
     public static DriveSubsystem getInstance() {
         return instance;
     }
@@ -97,8 +97,7 @@ public class DriveSubsystem extends SubsystemBase {
         gyro.update();
 
         // Update the odometry in the periodic block
-        poseEstimator.update(gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
-                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() });
+        poseEstimator.update(gyro.getHeading(), getModulePositions());
 
         limelights.forEach(this::limelightPoseTracking);
 
@@ -119,7 +118,7 @@ public class DriveSubsystem extends SubsystemBase {
             SmartDashboard.putNumber("quest theta", robotPose.getRotation().getMeasureZ().in(Degrees));
 
             poseEstimator.addVisionMeasurement(robotPose.toPose2d(), poseFrame.dataTimestamp(),
-                    questNavStdDevs);
+                    kQuestNavStdDevs);
         } else {
             SmartDashboard.putString("quest state", "no quest");
         }
@@ -135,7 +134,6 @@ public class DriveSubsystem extends SubsystemBase {
      * @param limelight The limelight string identifier
      */
     private void limelightPoseTracking(String limelight) {
-
         // Receiving robot pose depending on which alliance we are in
         LimelightHelpers.PoseEstimate estimatedPose = LimelightHelpers.getBotPoseEstimate_wpiBlue(limelight);
 
@@ -154,8 +152,17 @@ public class DriveSubsystem extends SubsystemBase {
 
         // Updating the vision measurement with the given pose from the limelight
         poseEstimator.addVisionMeasurement(estimatedPose.pose, estimatedPose.timestampSeconds,
-                limelightStdDevs);
+                kLimelightStdDevs);
+    }
 
+    /**
+     * Returns the current positions of all swerve modules.
+     *
+     * @return An array of SwerveModulePosition objects representing the positions of each module.
+     */
+    private SwerveModulePosition[] getModulePositions() {
+        return new SwerveModulePosition[] { frontLeft.getPosition(), frontRight.getPosition(),
+                rearLeft.getPosition(), rearRight.getPosition() };
     }
 
     /**
@@ -173,11 +180,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @param pose The pose to which to set the odometry.
      */
     public void resetOdometry(Pose2d pose) {
-        poseEstimator
-                .resetPosition(
-                        gyro.getHeading(), new SwerveModulePosition[] { frontLeft.getPosition(),
-                                frontRight.getPosition(), rearLeft.getPosition(), rearRight.getPosition() },
-                        pose);
+        poseEstimator.resetPosition(gyro.getHeading(), getModulePositions(), pose);
 
         Pose3d pose3d = new Pose3d(pose);
         questNav.setPose(pose3d.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST));
@@ -274,7 +277,6 @@ public class DriveSubsystem extends SubsystemBase {
      * @param modifier The speed modifier (0.0 to 1.0)
      */
     public void setSpeedModifier(double modifier) {
-        // Clamp between 0.0 and 1.0
-        speedModifier = Math.max(0.0, Math.min(1.0, modifier));
+        speedModifier = MathUtil.clamp(modifier, 0.0, 1.0);
     }
 }
