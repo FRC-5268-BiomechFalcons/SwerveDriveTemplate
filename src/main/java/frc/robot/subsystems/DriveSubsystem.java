@@ -4,11 +4,7 @@
 
 package frc.robot.subsystems;
 
-import static edu.wpi.first.units.Units.Degrees;
 import static edu.wpi.first.units.Units.DegreesPerSecond;
-
-import java.util.ArrayList;
-import java.util.List;
 
 import com.pathplanner.lib.auto.AutoBuilder;
 import com.pathplanner.lib.config.PIDConstants;
@@ -19,38 +15,27 @@ import edu.wpi.first.hal.FRCNetComm.tInstances;
 import edu.wpi.first.hal.FRCNetComm.tResourceType;
 import edu.wpi.first.hal.HAL;
 import edu.wpi.first.math.MathUtil;
-import edu.wpi.first.math.VecBuilder;
-import edu.wpi.first.math.Vector;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Twist2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
-import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import frc.robot.Constants;
 import frc.robot.Constants.DriveConstants;
 import frc.robot.components.gyro.ADIS16470Gyro;
 import frc.robot.components.gyro.Gyro;
 import frc.robot.components.swerve.MAXSwerveModule;
 import frc.robot.components.swerve.SwerveModule;
-import gg.questnav.questnav.PoseFrame;
-import gg.questnav.questnav.QuestNav;
 
 
 public class DriveSubsystem extends SubsystemBase {
     private static final DriveSubsystem instance = new DriveSubsystem();
-
-    // Standard deviations for vision measurements: x (meters), y (meters), theta (radians)
-    private static final Vector<N3> kLimelightStdDevs = VecBuilder.fill(0.50, 0.50, 9999);
-    private static final Vector<N3> kQuestNavStdDevs = VecBuilder.fill(0.08, 0.08, 0.035);
 
     // Auto Builder configuration for PathPlanner
     private static final PIDConstants kTranslationController = new PIDConstants(1.0);
@@ -73,12 +58,8 @@ public class DriveSubsystem extends SubsystemBase {
     private boolean prevGyroConnected = false;
     private Rotation2d currentHeading = new Rotation2d();
 
-    // Vision systems for robot localization
-    private final QuestNav questNav = new QuestNav();
-    private static final List<String> limelights = new ArrayList<>(/*
-                                                                    * "limelight-shooter",
-                                                                    * "limelight" - for example
-                                                                    */);
+    // Vision owns the sensors; the drivetrain owns pose estimation and fusion.
+    private final VisionSubsystem visionSubsystem = VisionSubsystem.getInstance();
 
     // Pose estimator to fuse sensor input and vision measurements for robot localization
     private final SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(
@@ -150,29 +131,10 @@ public class DriveSubsystem extends SubsystemBase {
         // Update the estimated pose
         poseEstimator.update(currentHeading, currentModulePositions);
 
-        // Update pose estimation with vision measurements from Limelight and QuestNav
-        limelights.forEach(this::limelightPoseTracking);
-
-        questNav.commandPeriodic();
-        PoseFrame[] poseFrames = questNav.getAllUnreadPoseFrames();
-
-        if (poseFrames.length > 0) {
-            SmartDashboard.putString("quest state", "quest available");
-
-            // Get the most recent Quest pose
-            PoseFrame poseFrame = poseFrames[poseFrames.length - 1];
-            Pose3d questPose = poseFrames[poseFrames.length - 1].questPose3d();
-            Pose3d robotPose = questPose.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST.inverse());
-
-            // Logging
-            SmartDashboard.putNumber("quest x", robotPose.getX());
-            SmartDashboard.putNumber("quest y", robotPose.getY());
-            SmartDashboard.putNumber("quest theta", robotPose.getRotation().getMeasureZ().in(Degrees));
-
-            poseEstimator.addVisionMeasurement(robotPose.toPose2d(), poseFrame.dataTimestamp(),
-                    kQuestNavStdDevs);
-        } else {
-            SmartDashboard.putString("quest state", "no quest");
+        // Add vision measurements to the pose estimator
+        for (VisionSubsystem.VisionMeasurement measurement : visionSubsystem.getVisionMeasurements()) {
+            poseEstimator.addVisionMeasurement(measurement.pose(), measurement.timestampSeconds(),
+                    measurement.standardDeviations());
         }
 
         // Sync fallback pose and heading with vision-corrected pose
@@ -227,37 +189,9 @@ public class DriveSubsystem extends SubsystemBase {
      *
      * @return true if the Driver Station reports the red alliance
      */
-    private boolean isRedAlliance() {
+    public boolean isRedAlliance() {
         return DriverStation.getAlliance().map(alliance -> alliance == DriverStation.Alliance.Red)
                 .orElse(false);
-    }
-
-    /**
-     * Updates the odometry vision measurement using the Limelight's pose readings.
-     * This should be called periodically.
-     *
-     * @param limelight The limelight string identifier
-     */
-    private void limelightPoseTracking(String limelight) {
-        // Receiving robot pose depending on which alliance we are in
-        LimelightHelpers.PoseEstimate estimatedPose = LimelightHelpers.getBotPoseEstimate_wpiBlue(limelight);
-
-        // Filtering the given pose measurement. Dismissing ambiguous or bad measurements
-        if (estimatedPose.tagCount == 1 && estimatedPose.rawFiducials.length == 1) {
-            if (estimatedPose.rawFiducials[0].ambiguity > .7) {
-                return;
-            }
-            if (estimatedPose.rawFiducials[0].distToCamera > 3) {
-                return;
-            }
-        }
-        if (estimatedPose.tagCount == 0) {
-            return;
-        }
-
-        // Updating the vision measurement with the given pose from the limelight
-        poseEstimator.addVisionMeasurement(estimatedPose.pose, estimatedPose.timestampSeconds,
-                kLimelightStdDevs);
     }
 
     /**
@@ -290,9 +224,6 @@ public class DriveSubsystem extends SubsystemBase {
         currentHeading = gyro.isConnected() ? gyro.getHeading() : pose.getRotation(); // Use gyro heading if available, otherwise use provided pose rotation
         estimatedPoseWithoutGyro = pose;
         poseEstimator.resetPosition(currentHeading, currentModulePositions, pose);
-
-        Pose3d pose3d = new Pose3d(pose);
-        questNav.setPose(pose3d.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST));
     }
 
     /**

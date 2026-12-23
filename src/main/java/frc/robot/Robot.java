@@ -54,6 +54,7 @@ public class Robot extends TimedRobot {
 
     @Override
     public void disabledPeriodic() {
+        robotContainer.resetPosesForSelectedAuto();
     }
 
     /** This autonomous runs the autonomous command selected by your {@link RobotContainer} class. */
