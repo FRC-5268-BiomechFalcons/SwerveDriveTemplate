@@ -4,9 +4,15 @@
 
 package frc.robot;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 import com.pathplanner.lib.auto.AutoBuilder;
+import com.pathplanner.lib.commands.PathPlannerAuto;
+import com.pathplanner.lib.util.FlippingUtil;
 
 import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.SendableChooser;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -15,6 +21,7 @@ import edu.wpi.first.wpilibj2.command.RunCommand;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
 import frc.robot.Constants.OIConstants;
 import frc.robot.subsystems.DriveSubsystem;
+import frc.robot.subsystems.VisionSubsystem;
 
 
 /*
@@ -32,6 +39,7 @@ public class RobotContainer {
 
     // The chooser for the autonomous routines
     private final SendableChooser<Command> autoChooser;
+    private final AtomicReference<Command> pendingAutoSelection = new AtomicReference<>();
 
     /**
      * The container for the robot. Contains subsystems, OI devices, and commands.
@@ -58,7 +66,35 @@ public class RobotContainer {
             autoChooser = new SendableChooser<>();
             autoChooser.setDefaultOption("PathPlanner unavailable", Commands.none());
         }
+        autoChooser.onChange(selected -> {
+            // Only update the pending auto selection if the robot is disabled
+            if (DriverStation.isDisabled()) {
+                pendingAutoSelection.set(selected);
+            }
+        });
         SmartDashboard.putData("Auto Chooser", autoChooser);
+    }
+
+    /**
+     * Resets drivetrain odometry and QuestNav to a newly selected PathPlanner auto's starting pose.
+     */
+    public void resetPosesForSelectedAuto() {
+        Command selectedAuto = pendingAutoSelection.getAndSet(null);
+        // Ignore no selection or the chooser's Commands.none() option; only real PathPlanner autos have a start pose.
+        if (!(selectedAuto instanceof PathPlannerAuto pathPlannerAuto)) {
+            return;
+        }
+
+        Pose2d startingPose = pathPlannerAuto.getStartingPose();
+        if (startingPose == null) {
+            return;
+        }
+        if (robotDrive.isRedAlliance()) {
+            startingPose = FlippingUtil.flipFieldPose(startingPose);
+        }
+
+        robotDrive.resetOdometry(startingPose);
+        VisionSubsystem.getInstance().setRobotPose(startingPose);
     }
 
     /*

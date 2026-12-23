@@ -189,7 +189,7 @@ public class DriveSubsystem extends SubsystemBase {
      *
      * @return true if the Driver Station reports the red alliance
      */
-    private boolean isRedAlliance() {
+    public boolean isRedAlliance() {
         return DriverStation.getAlliance().map(alliance -> alliance == DriverStation.Alliance.Red)
                 .orElse(false);
     }
@@ -224,7 +224,6 @@ public class DriveSubsystem extends SubsystemBase {
         currentHeading = gyro.isConnected() ? gyro.getHeading() : pose.getRotation(); // Use gyro heading if available, otherwise use provided pose rotation
         estimatedPoseWithoutGyro = pose;
         poseEstimator.resetPosition(currentHeading, currentModulePositions, pose);
-        visionSubsystem.setRobotPose(pose);
     }
 
     /**
