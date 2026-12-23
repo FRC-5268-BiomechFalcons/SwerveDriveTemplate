@@ -157,7 +157,7 @@ public class DriveSubsystem extends SubsystemBase {
 
         // Logging and visualization
         field.setRobotPose(getPose());
-        SmartDashboard.putNumber("heading", getHeading());
+        SmartDashboard.putNumber("heading", getHeading().getDegrees());
         SmartDashboard.putData("Field", field);
 
         // Save current state for the next periodic call
@@ -219,7 +219,9 @@ public class DriveSubsystem extends SubsystemBase {
     /**
      * Returns the currently-estimated pose of the robot.
      *
-     * @return The pose.
+     * <p>The pose uses WPILib's blue-origin field coordinate system on both alliances.
+     *
+     * @return The robot pose in blue-origin field coordinates.
      */
     public Pose2d getPose() {
         return poseEstimator.getEstimatedPosition();
@@ -228,7 +230,7 @@ public class DriveSubsystem extends SubsystemBase {
     /**
      * Resets the odometry to the specified pose.
      *
-     * @param pose The pose to which to set the odometry.
+     * @param pose The robot pose in WPILib's blue-origin field coordinate system.
      */
     public void resetOdometry(Pose2d pose) {
         currentModulePositions = getModulePositions();
@@ -241,11 +243,15 @@ public class DriveSubsystem extends SubsystemBase {
     /**
      * Method to drive the robot using joystick info.
      *
-     * @param xSpeed        Speed of the robot in the x direction (forward).
-     * @param ySpeed        Speed of the robot in the y direction (sideways).
+     * @param xSpeed        Normalized forward speed in robot-relative mode, or
+     *                      alliance-frame +X speed in field-relative mode.
+     * @param ySpeed        Normalized lateral speed in robot-relative mode, or
+     *                      alliance-frame +Y speed in field-relative mode.
      * @param rot           Angular rate of the robot.
-     * @param fieldRelative Whether the provided x and y speeds are relative to the
-     *                      field.
+     * @param fieldRelative Whether translation inputs are relative to the field.
+     *                      When true, inputs are alliance-relative (forward is away
+     *                      from the driver station); robot heading and poses remain
+     *                      in blue-origin field coordinates.
      */
     public void drive(double xSpeed, double ySpeed, double rot, boolean fieldRelative) {
         // Convert the commanded speeds into the correct units for the drivetrain
@@ -253,15 +259,10 @@ public class DriveSubsystem extends SubsystemBase {
         double ySpeedDelivered = ySpeed * speedModifier * DriveConstants.kMaxSpeedMetersPerSecond;
         double rotDelivered = rot * DriveConstants.kMaxAngularSpeed;
 
-        var swerveModuleStates = DriveConstants.kDriveKinematics
-                .toSwerveModuleStates(
-                        fieldRelative
-                                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered,
-                                        rotDelivered,
-                                        gyro.getHeading()
-                                                .plus(isRedAlliance() ? Rotation2d.fromDegrees(180)
-                                                        : new Rotation2d()))
-                                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
+        var swerveModuleStates = DriveConstants.kDriveKinematics.toSwerveModuleStates(fieldRelative
+                ? ChassisSpeeds.fromFieldRelativeSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered,
+                        getFieldRelativeHeading())
+                : new ChassisSpeeds(xSpeedDelivered, ySpeedDelivered, rotDelivered));
         setModuleStates(swerveModuleStates);
     }
 
@@ -342,10 +343,28 @@ public class DriveSubsystem extends SubsystemBase {
     /**
      * Returns the heading of the robot.
      *
-     * @return the robot's heading in degrees, from -180 to 180
+     * @return the robot's heading in the blue-origin field coordinate system (not adjusted for alliance).
      */
-    public double getHeading() {
-        return currentHeading.getDegrees();
+    public Rotation2d getHeading() {
+        return currentHeading;
+    }
+
+    /**
+     * Returns the heading used to convert alliance-relative driver inputs into
+     * robot-relative speeds.
+     *
+     * <p>This matches the robot's blue-origin field heading on blue and adds 180
+     * degrees on red so pushing the stick away from the driver station drives away
+     * from that alliance wall. Do not use this heading for poses or odometry.
+     *
+     * @return The robot's alliance-relative heading
+     */
+    public Rotation2d getFieldRelativeHeading() {
+        if (isRedAlliance()) {
+            return currentHeading.plus(Rotation2d.fromDegrees(180));
+        } else {
+            return currentHeading;
+        }
     }
 
     /**
