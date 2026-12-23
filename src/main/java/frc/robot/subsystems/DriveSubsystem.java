@@ -112,7 +112,7 @@ public class DriveSubsystem extends SubsystemBase {
 
     @Override
     public void periodic() {
-        // Sample module positions once so odometry and the fallback use the same cycle data.
+        // Sample gyro and module positions once so we use the same values throughout this periodic call
         gyro.update();
         currentModulePositions = getModulePositions();
 
@@ -127,7 +127,7 @@ public class DriveSubsystem extends SubsystemBase {
 
             currentHeading = gyro.getHeading();
         } else {
-            // On gyro disconnect: begin integrating wheel motion from the last pose
+            // On gyro disconnect: begin integrating wheel motion from the most recent pose
             if (prevGyroConnected) {
                 estimatedPoseWithoutGyro = poseEstimator.getEstimatedPosition();
             }
