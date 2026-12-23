@@ -25,6 +25,7 @@ import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Twist2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveDriveKinematics;
 import edu.wpi.first.math.kinematics.SwerveModulePosition;
@@ -55,7 +56,7 @@ public class DriveSubsystem extends SubsystemBase {
     private static final PIDConstants kTranslationController = new PIDConstants(1.0);
     private static final PIDConstants kThetaController = new PIDConstants(1.0);
 
-    // Create MAXSwerveModules
+    // Create MAXSwerveModules and module positions
     private final SwerveModule frontLeft = new MAXSwerveModule(DriveConstants.kFrontLeftDrivingCanId,
         DriveConstants.kFrontLeftTurningCanId, DriveConstants.kFrontLeftChassisAngularOffset);
     private final SwerveModule frontRight = new MAXSwerveModule(DriveConstants.kFrontRightDrivingCanId,
@@ -64,9 +65,13 @@ public class DriveSubsystem extends SubsystemBase {
         DriveConstants.kRearLeftTurningCanId, DriveConstants.kBackLeftChassisAngularOffset);
     private final SwerveModule rearRight = new MAXSwerveModule(DriveConstants.kRearRightDrivingCanId,
         DriveConstants.kRearRightTurningCanId, DriveConstants.kBackRightChassisAngularOffset);
+    private SwerveModulePosition[] currentModulePositions = getModulePositions();
+    private SwerveModulePosition[] prevModulePositions = getModulePositions();
 
     // The gyro for providing heading data
     private final Gyro gyro = new ADIS16470Gyro();
+    private boolean prevGyroConnected = false;
+    private Rotation2d currentHeading = new Rotation2d();
 
     // Vision systems for robot localization
     private final QuestNav questNav = new QuestNav();
@@ -78,6 +83,7 @@ public class DriveSubsystem extends SubsystemBase {
     // Pose estimator to fuse sensor input and vision measurements for robot localization
     private final SwerveDrivePoseEstimator poseEstimator = new SwerveDrivePoseEstimator(
         DriveConstants.kDriveKinematics, gyro.getHeading(), getModulePositions(), new Pose2d());
+    private Pose2d estimatedPoseWithoutGyro = new Pose2d();
 
     // Visualization and logging
     private final Field2d field = new Field2d();
@@ -106,11 +112,45 @@ public class DriveSubsystem extends SubsystemBase {
 
     @Override
     public void periodic() {
+        // Sample gyro and module positions once so we use the same values throughout this periodic call
         gyro.update();
+        currentModulePositions = getModulePositions();
 
-        // Update the odometry in the periodic block
-        poseEstimator.update(gyro.getHeading(), getModulePositions());
+        // If the gyro is connected, use it for heading; otherwise, integrate wheel motion to estimate heading.
+        if (gyro.isConnected()) {
+            // On gyro reconnect: align gyro with estimated heading to avoid pose jump
+            if (!prevGyroConnected) {
+                Pose2d estimatedPose = poseEstimator.getEstimatedPosition();
+                gyro.setHeading(estimatedPose.getRotation());
+                poseEstimator.resetPosition(gyro.getHeading(), currentModulePositions, estimatedPose);
+            }
 
+            currentHeading = gyro.getHeading();
+        } else {
+            // On gyro disconnect: begin integrating wheel motion from the most recent pose
+            if (prevGyroConnected) {
+                estimatedPoseWithoutGyro = poseEstimator.getEstimatedPosition();
+            }
+
+            // Convert each wheel's distance change and current angle into a module delta
+            SwerveModulePosition[] moduleDeltas = new SwerveModulePosition[currentModulePositions.length];
+            for (int index = 0; index < currentModulePositions.length; index++) {
+                SwerveModulePosition current = currentModulePositions[index];
+                SwerveModulePosition previous = prevModulePositions[index];
+                moduleDeltas[index] = new SwerveModulePosition(
+                    current.distanceMeters - previous.distanceMeters, current.angle);
+            }
+
+            // Solve and integrate the chassis motion, used to update heading estimation
+            Twist2d twist = DriveConstants.kDriveKinematics.toTwist2d(moduleDeltas);
+            estimatedPoseWithoutGyro = estimatedPoseWithoutGyro.exp(twist);
+            currentHeading = estimatedPoseWithoutGyro.getRotation();
+        }
+
+        // Update the estimated pose
+        poseEstimator.update(currentHeading, currentModulePositions);
+
+        // Update pose estimation with vision measurements from Limelight and QuestNav
         limelights.forEach(this::limelightPoseTracking);
 
         questNav.commandPeriodic();
@@ -134,9 +174,21 @@ public class DriveSubsystem extends SubsystemBase {
         } else {
             SmartDashboard.putString("quest state", "no quest");
         }
+
+        // Sync fallback pose and heading with vision-corrected pose
+        if (!gyro.isConnected()) {
+            estimatedPoseWithoutGyro = poseEstimator.getEstimatedPosition();
+            currentHeading = estimatedPoseWithoutGyro.getRotation();
+        }
+
+        // Logging and visualization
         field.setRobotPose(getPose());
         SmartDashboard.putNumber("heading", getHeading());
         SmartDashboard.putData("Field", field);
+
+        // Save current state for the next periodic call
+        prevModulePositions = currentModulePositions;
+        prevGyroConnected = gyro.isConnected();
     }
 
     /**
@@ -233,7 +285,11 @@ public class DriveSubsystem extends SubsystemBase {
      * @param pose The pose to which to set the odometry.
      */
     public void resetOdometry(Pose2d pose) {
-        poseEstimator.resetPosition(gyro.getHeading(), getModulePositions(), pose);
+        currentModulePositions = getModulePositions();
+        prevModulePositions = currentModulePositions;
+        currentHeading = gyro.isConnected() ? gyro.getHeading() : pose.getRotation(); // Use gyro heading if available, otherwise use provided pose rotation
+        estimatedPoseWithoutGyro = pose;
+        poseEstimator.resetPosition(currentHeading, currentModulePositions, pose);
 
         Pose3d pose3d = new Pose3d(pose);
         questNav.setPose(pose3d.transformBy(Constants.QuestConstants.ROBOT_TO_QUEST));
@@ -316,13 +372,28 @@ public class DriveSubsystem extends SubsystemBase {
         rearLeft.resetEncoders();
         frontRight.resetEncoders();
         rearRight.resetEncoders();
+        currentModulePositions = getModulePositions();
+        prevModulePositions = currentModulePositions;
+        poseEstimator.resetPosition(currentHeading, currentModulePositions,
+                poseEstimator.getEstimatedPosition());
     }
 
     /**
      * Zeroes the heading of the robot.
      */
     public void zeroHeading() {
-        gyro.zeroHeading();
+        if (gyro.isConnected()) {
+            gyro.zeroHeading();
+            currentHeading = gyro.getHeading();
+        } else {
+            Pose2d zeroedPose = new Pose2d(poseEstimator.getEstimatedPosition().getTranslation(),
+                new Rotation2d());
+            currentModulePositions = getModulePositions();
+            prevModulePositions = currentModulePositions;
+            currentHeading = zeroedPose.getRotation();
+            estimatedPoseWithoutGyro = zeroedPose;
+            poseEstimator.resetPosition(currentHeading, currentModulePositions, zeroedPose);
+        }
     }
 
     /**
@@ -331,7 +402,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @return the robot's heading in degrees, from -180 to 180
      */
     public double getHeading() {
-        return gyro.getHeading().getDegrees();
+        return currentHeading.getDegrees();
     }
 
     /**
@@ -340,7 +411,7 @@ public class DriveSubsystem extends SubsystemBase {
      * @return The turn rate of the robot, in degrees per second
      */
     public double getTurnRate() {
-        return gyro.getTurnRate().in(DegreesPerSecond);
+        return gyro.isConnected() ? gyro.getTurnRate().in(DegreesPerSecond) : 0.0;
     }
 
     /**
