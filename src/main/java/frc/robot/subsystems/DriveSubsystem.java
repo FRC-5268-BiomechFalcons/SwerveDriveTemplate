@@ -6,6 +6,9 @@ package frc.robot.subsystems;
 
 import static edu.wpi.first.units.Units.DegreesPerSecond;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import com.pathplanner.lib.auto.AutoBuilder;
 import com.pathplanner.lib.config.PIDConstants;
 import com.pathplanner.lib.config.RobotConfig;
@@ -25,6 +28,7 @@ import edu.wpi.first.math.kinematics.SwerveModulePosition;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.smartdashboard.Field2d;
+import edu.wpi.first.wpilibj.smartdashboard.FieldObject2d;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.robot.Constants.DriveConstants;
@@ -68,6 +72,7 @@ public class DriveSubsystem extends SubsystemBase {
 
     // Visualization and logging
     private final Field2d field = new Field2d();
+    private final Map<String, FieldObject2d> visionFieldObjects = new HashMap<>();
 
     // Percent of max speed, used for fine control
     private double speedModifier = 1.0;
@@ -135,6 +140,13 @@ public class DriveSubsystem extends SubsystemBase {
         for (VisionSubsystem.VisionMeasurement measurement : visionSubsystem.getVisionMeasurements()) {
             poseEstimator.addVisionMeasurement(measurement.pose(), measurement.timestampSeconds(),
                     measurement.standardDeviations());
+        }
+
+        // Keep each sensor's latest accepted pose as a separately named field object.
+        for (VisionSubsystem.VisionPose visionPose : visionSubsystem.getLatestVisionPoses().values()) {
+            FieldObject2d fieldObject = visionFieldObjects.computeIfAbsent(visionPose.sourceName(),
+                    sourceName -> field.getObject("Vision - " + sourceName));
+            fieldObject.setPose(visionPose.pose());
         }
 
         // Sync fallback pose and heading with vision-corrected pose

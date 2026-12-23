@@ -8,7 +8,9 @@ import static edu.wpi.first.units.Units.Degrees;
 import static edu.wpi.first.units.Units.Radians;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
 import edu.wpi.first.apriltag.AprilTagFields;
@@ -43,15 +45,18 @@ public class VisionSubsystem extends SubsystemBase {
     private static final int kLowBatteryPercent = 20;
 
     private final QuestNav questNav = new QuestNav();
-    private static final List<String> limelights = new ArrayList<>(/*
-                                                                    * "limelight-shooter",
-                                                                    * "limelight" - for example
-                                                                    */);
+    private static final List<String> limelights = List.of(/* limelight names here */);
     private double lastQuestPoseTimestamp = -1;
 
     // Stores all the data needed for a pose estimator vision update
     public record VisionMeasurement(Pose2d pose, double timestampSeconds, Vector<N3> standardDeviations) {
     }
+
+    // Stores the latest accepted pose from each vision source for field visualization
+    public record VisionPose(String sourceName, Pose2d pose, double timestampSeconds) {
+    }
+
+    private final Map<String, VisionPose> latestVisionPoses = new LinkedHashMap<>();
 
     /** Creates the singleton vision subsystem and registers QuestNav event handlers. */
     private VisionSubsystem() {
@@ -123,6 +128,27 @@ public class VisionSubsystem extends SubsystemBase {
     }
 
     /**
+     * Returns the latest accepted pose from each vision source.
+     *
+     * @return the latest poses, keyed by their source name
+     */
+    public Map<String, VisionPose> getLatestVisionPoses() {
+        return Map.copyOf(latestVisionPoses);
+    }
+
+    /**
+     * Keeps the newest accepted pose for a vision source and ignores out-of-order measurements.
+     *
+     * @param visionPose the accepted pose and its source and measurement timestamp
+     */
+    private void updateLatestVisionPose(VisionPose visionPose) {
+        VisionPose latestPose = latestVisionPoses.get(visionPose.sourceName());
+        if (latestPose == null || visionPose.timestampSeconds() >= latestPose.timestampSeconds()) {
+            latestVisionPoses.put(visionPose.sourceName(), visionPose);
+        }
+    }
+
+    /**
      * Adds the Limelight pose estimate if it passes the vision quality and field-bound filters.
      *
      * @param limelight the Limelight table name
@@ -148,6 +174,7 @@ public class VisionSubsystem extends SubsystemBase {
 
         measurements.add(
                 new VisionMeasurement(estimatedPose.pose, estimatedPose.timestampSeconds, kLimelightStdDevs));
+        updateLatestVisionPose(new VisionPose(limelight, estimatedPose.pose, estimatedPose.timestampSeconds));
     }
 
     /**
@@ -179,8 +206,9 @@ public class VisionSubsystem extends SubsystemBase {
                 continue;
             }
 
-            measurements.add(
-                    new VisionMeasurement(robotPose.toPose2d(), poseFrame.dataTimestamp(), kQuestNavStdDevs));
+            Pose2d robotPose2d = robotPose.toPose2d();
+            measurements.add(new VisionMeasurement(robotPose2d, poseFrame.dataTimestamp(), kQuestNavStdDevs));
+            updateLatestVisionPose(new VisionPose("QuestNav", robotPose2d, poseFrame.dataTimestamp()));
             lastQuestPoseTimestamp = poseFrame.dataTimestamp();
             latestAcceptedPose = robotPose;
             acceptedFrames++;
